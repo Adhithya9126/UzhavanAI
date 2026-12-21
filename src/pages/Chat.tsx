@@ -1,38 +1,92 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Send, Bot, User, Key, AlertCircle, CheckCircle, Settings } from 'lucide-react';
+import {
+  AlertCircle,
+  Bot,
+  CheckCircle,
+  ChevronDown,
+  ChevronUp,
+  Key,
+  RotateCcw,
+  Send,
+  Settings,
+  Sprout,
+  User,
+} from 'lucide-react';
 import { GeminiAPI, APIKeyManager } from '../utils/geminiApi';
-import { ChatMessage } from '../types';
+import { CLIMATE_ZONES, SEASONS, SOIL_TYPES } from '../utils/cropRecommendations';
+import {
+  FarmerContextManager,
+  formatFarmerContextSummary,
+  hasFarmerContext,
+} from '../utils/farmerContext';
+import type { ChatMessage, Farmer, FarmerContext } from '../types';
+
+interface ChatEntry extends ChatMessage {
+  isError?: boolean;
+}
+
+const createInitialMessage = (): ChatEntry => ({
+  id: 'welcome',
+  content:
+    'Hello! I can help explore general farming questions. AI responses can be inaccurate, so check important crop, pesticide, and safety decisions with a trusted local agricultural adviser.',
+  sender: 'ai',
+  timestamp: new Date(),
+});
 
 const Chat: React.FC = () => {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: '1',
-      content: "Hello! I can help explore general farming questions. AI responses can be inaccurate, so check important crop, pesticide, and safety decisions with a trusted local agricultural adviser.",
-      sender: 'ai',
-      timestamp: new Date()
-    }
-  ]);
-  
+  const [messages, setMessages] = useState<ChatEntry[]>(() => [createInitialMessage()]);
   const [inputMessage, setInputMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [apiKey, setApiKey] = useState(APIKeyManager.getAPIKey() || '');
-  const [showAPISetup, setShowAPISetup] = useState(!APIKeyManager.hasValidAPIKey());
+  const [apiKey, setApiKey] = useState(() => APIKeyManager.getAPIKey() || '');
+  const [hasSavedKey, setHasSavedKey] = useState(() => APIKeyManager.hasValidAPIKey());
+  const [showAPISetup, setShowAPISetup] = useState(() => !APIKeyManager.hasValidAPIKey());
+  const [apiKeyFeedback, setApiKeyFeedback] = useState('');
+  const [farmerContext, setFarmerContext] = useState<FarmerContext>(
+    () => FarmerContextManager.load() ?? {},
+  );
+  const [showContextPanel, setShowContextPanel] = useState(false);
+
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
   const apiKeyStatus: 'none' | 'valid' | 'invalid' = !apiKey
     ? 'none'
-    : GeminiAPI.isValidAPIKey(apiKey) ? 'valid' : 'invalid';
-  const [apiKeyFeedback, setApiKeyFeedback] = useState('');
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+    : GeminiAPI.isValidAPIKey(apiKey)
+      ? 'valid'
+      : 'invalid';
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  const contextSummary = formatFarmerContextSummary(farmerContext);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  useEffect(
+    () => () => {
+      abortControllerRef.current?.abort();
+    },
+    [],
+  );
+
+  const updateFarmerContext = (patch: Partial<FarmerContext>) => {
+    setFarmerContext((prev) => {
+      const updated = { ...prev, ...patch };
+      FarmerContextManager.save(updated);
+      return updated;
+    });
   };
 
-  useEffect(scrollToBottom, [messages]);
+  const handleClearFarmerContext = () => {
+    FarmerContextManager.clear();
+    setFarmerContext({});
+  };
 
-  const handleSaveAPIKey = () => {
+  const handleSaveAPIKey = (e: React.FormEvent) => {
+    e.preventDefault();
     if (GeminiAPI.isValidAPIKey(apiKey)) {
       try {
         APIKeyManager.saveAPIKey(apiKey);
+        setHasSavedKey(true);
         setShowAPISetup(false);
         setApiKeyFeedback('');
       } catch (error) {
@@ -43,53 +97,93 @@ const Chat: React.FC = () => {
     }
   };
 
+  const handleForgetAPIKey = () => {
+    APIKeyManager.clearAPIKey();
+    setHasSavedKey(false);
+    setApiKey('');
+    setApiKeyFeedback('The saved key was removed from this browser session.');
+  };
+
+  const handleClearChat = () => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsLoading(false);
+    setMessages([createInitialMessage()]);
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputMessage.trim()) return;
+    const trimmedMessage = inputMessage.trim();
+    if (!trimmedMessage || isLoading) return;
 
     const savedApiKey = APIKeyManager.getAPIKey();
     if (!savedApiKey || !GeminiAPI.isValidAPIKey(savedApiKey)) {
+      setHasSavedKey(false);
       setApiKeyFeedback('Add a valid Gemini API key before starting a chat.');
       setShowAPISetup(true);
       return;
     }
 
-    const userMessage: ChatMessage = {
+    const history = messages.filter(
+      (message) => message.id !== 'welcome' && !message.isError,
+    );
+
+    const userMessage: ChatEntry = {
       id: Date.now().toString(),
-      content: inputMessage,
+      content: trimmedMessage,
       sender: 'user',
-      timestamp: new Date()
+      timestamp: new Date(),
     };
 
-    setMessages(prev => [...prev, userMessage]);
+    const controller = new AbortController();
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = controller;
+
+    setMessages((prev) => [...prev, userMessage]);
     setInputMessage('');
     setIsLoading(true);
     setApiKeyFeedback('');
 
     try {
       const geminiAPI = new GeminiAPI(savedApiKey);
-      const response = await geminiAPI.generateContent(userMessage.content);
+      const activeContext = hasFarmerContext(farmerContext) ? farmerContext : undefined;
+      const response = await geminiAPI.generateContent(userMessage.content, activeContext, {
+        history,
+        signal: controller.signal,
+      });
 
-      const aiMessage: ChatMessage = {
+      if (controller.signal.aborted) {
+        return;
+      }
+
+      const aiMessage: ChatEntry = {
         id: (Date.now() + 1).toString(),
         content: response,
         sender: 'ai',
-        timestamp: new Date()
+        timestamp: new Date(),
       };
 
-      setMessages(prev => [...prev, aiMessage]);
+      setMessages((prev) => [...prev, aiMessage]);
     } catch (error) {
-      const errorMessage: ChatMessage = {
+      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        return;
+      }
+
+      const errorMessage: ChatEntry = {
         id: (Date.now() + 1).toString(),
         content: error instanceof Error
           ? `I couldn't get a response: ${error.message}`
           : 'I could not get a response because an unexpected error occurred.',
         sender: 'ai',
-        timestamp: new Date()
+        timestamp: new Date(),
+        isError: true,
       };
-      setMessages(prev => [...prev, errorMessage]);
+      setMessages((prev) => [...prev, errorMessage]);
     } finally {
-      setIsLoading(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setIsLoading(false);
+      }
     }
   };
 
@@ -98,12 +192,12 @@ const Chat: React.FC = () => {
   };
 
   const sampleQuestions = [
-    "What crops should I plant this season on my 10-hectare farm?",
-    "How do I prepare my soil for planting tomatoes?",
+    'What crops should I plant this season on my 10-hectare farm?',
+    'How do I prepare my soil for planting tomatoes?',
     "What's the best natural pest control for my vegetable garden?",
-    "When should I harvest my wheat crop?",
-    "How can I increase my corn yield this year?",
-    "What fertilizer should I use for better potato growth?"
+    'When should I harvest my wheat crop?',
+    'How can I increase my corn yield this year?',
+    'What fertilizer should I use for better potato growth?',
   ];
 
   return (
@@ -128,7 +222,7 @@ const Chat: React.FC = () => {
                 <p className="text-earth-600 mb-4">
                   To use Gemini chat, provide your own Google Gemini API key. Google controls availability, terms, and any usage charges.
                 </p>
-                <div className="flex flex-col sm:flex-row gap-4">
+                <form onSubmit={handleSaveAPIKey} className="flex flex-col sm:flex-row gap-4">
                   <div className="flex-1">
                     <input
                       type="password"
@@ -155,18 +249,18 @@ const Chat: React.FC = () => {
                     )}
                   </div>
                   <button
-                    onClick={handleSaveAPIKey}
+                    type="submit"
                     disabled={!GeminiAPI.isValidAPIKey(apiKey)}
                     className="px-6 py-3 bg-forest-600 text-white rounded-xl font-semibold hover:bg-forest-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                   >
                     Save & Continue
                   </button>
-                </div>
+                </form>
                 <div className="mt-3 text-sm text-earth-600">
-                  <a 
-                    href="https://ai.google.dev/gemini-api/docs/api-key" 
-                    target="_blank" 
-                    rel="noopener noreferrer" 
+                  <a
+                    href="https://ai.google.dev/gemini-api/docs/api-key"
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="text-forest-600 hover:text-forest-700 underline font-medium"
                   >
                     Get a Gemini API key here →
@@ -176,14 +270,10 @@ const Chat: React.FC = () => {
                   Your key is kept in this browser tab's session storage. This demo calls Google directly;
                   use a server-side proxy before deploying a public app.
                 </p>
-                {APIKeyManager.hasValidAPIKey() && (
+                {hasSavedKey && (
                   <button
                     type="button"
-                    onClick={() => {
-                      APIKeyManager.clearAPIKey();
-                      setApiKey('');
-                      setApiKeyFeedback('The saved key was removed from this browser session.');
-                    }}
+                    onClick={handleForgetAPIKey}
                     className="mt-3 text-sm font-medium text-red-700 underline"
                   >
                     Forget saved key
@@ -207,14 +297,211 @@ const Chat: React.FC = () => {
                 <p className="text-sm opacity-90">Ready to help with your farming questions</p>
               </div>
             </div>
-            <button
-              onClick={() => setShowAPISetup(!showAPISetup)}
-              aria-label="Gemini API key settings"
-              aria-expanded={showAPISetup}
-              className="p-2 rounded-lg hover:bg-white hover:bg-opacity-20 transition-colors"
-            >
-              <Settings className="h-5 w-5" />
-            </button>
+            <div className="flex items-center gap-2">
+              {messages.length > 1 && (
+                <button
+                  type="button"
+                  onClick={handleClearChat}
+                  aria-label="Clear chat history"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-white bg-opacity-15 hover:bg-opacity-25 transition-colors"
+                >
+                  <RotateCcw className="h-4 w-4" />
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowAPISetup(!showAPISetup)}
+                aria-label="Gemini API key settings"
+                aria-expanded={showAPISetup}
+                className="p-2 rounded-lg hover:bg-white hover:bg-opacity-20 transition-colors"
+              >
+                <Settings className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Optional Farm Context */}
+          <div className="border-b border-earth-200 bg-forest-50/70 px-6 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowContextPanel(!showContextPanel)}
+                aria-expanded={showContextPanel}
+                className="inline-flex items-center gap-2 text-sm font-medium text-forest-800 hover:text-forest-900"
+              >
+                <Sprout className="h-4 w-4 text-forest-600" />
+                <span>
+                  Farm context {contextSummary.length > 0 ? `(${contextSummary.length} active)` : '(optional)'}
+                </span>
+                {showContextPanel ? (
+                  <ChevronUp className="h-4 w-4" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" />
+                )}
+              </button>
+              {contextSummary.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearFarmerContext}
+                  className="text-xs font-medium text-earth-600 hover:text-red-700 underline"
+                >
+                  Clear farm context
+                </button>
+              )}
+            </div>
+
+            {contextSummary.length > 0 && !showContextPanel && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {contextSummary.map((item) => (
+                  <span
+                    key={item}
+                    className="inline-flex items-center rounded-full bg-white px-2.5 py-0.5 text-xs font-medium text-forest-800 border border-forest-200"
+                  >
+                    {item}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {showContextPanel && (
+              <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pb-2">
+                <div>
+                  <label htmlFor="chat-location" className="block text-xs font-medium text-earth-700 mb-1">
+                    Location / Region
+                  </label>
+                  <input
+                    id="chat-location"
+                    type="text"
+                    placeholder="e.g., Central Valley"
+                    value={farmerContext.location ?? ''}
+                    onChange={(e) => updateFarmerContext({ location: e.target.value })}
+                    className="w-full px-3 py-2 text-sm bg-white border border-earth-300 rounded-lg focus:ring-2 focus:ring-forest-500 focus:border-forest-500"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="chat-land-size" className="block text-xs font-medium text-earth-700 mb-1">
+                    Land Size
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="chat-land-size"
+                      type="number"
+                      min="0.1"
+                      step="0.1"
+                      placeholder="e.g., 5"
+                      value={farmerContext.landSize ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        updateFarmerContext({
+                          landSize: raw === '' ? undefined : Number(raw),
+                          landUnit: farmerContext.landUnit ?? 'hectares',
+                        });
+                      }}
+                      className="w-full px-3 py-2 text-sm bg-white border border-earth-300 rounded-lg focus:ring-2 focus:ring-forest-500 focus:border-forest-500"
+                    />
+                    <select
+                      aria-label="Farm size unit"
+                      value={farmerContext.landUnit ?? 'hectares'}
+                      onChange={(e) =>
+                        updateFarmerContext({ landUnit: e.target.value as Farmer['landUnit'] })
+                      }
+                      className="px-2 py-2 text-sm bg-white border border-earth-300 rounded-lg focus:ring-2 focus:ring-forest-500 focus:border-forest-500"
+                    >
+                      <option value="hectares">ha</option>
+                      <option value="acres">acres</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label htmlFor="chat-climate" className="block text-xs font-medium text-earth-700 mb-1">
+                    Climate Zone
+                  </label>
+                  <select
+                    id="chat-climate"
+                    value={farmerContext.climateZone ?? ''}
+                    onChange={(e) => updateFarmerContext({ climateZone: e.target.value })}
+                    className="w-full px-3 py-2 text-sm bg-white border border-earth-300 rounded-lg focus:ring-2 focus:ring-forest-500 focus:border-forest-500"
+                  >
+                    <option value="">Any climate</option>
+                    {CLIMATE_ZONES.map((zone) => (
+                      <option key={zone} value={zone}>{zone}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="chat-soil" className="block text-xs font-medium text-earth-700 mb-1">
+                    Soil Type
+                  </label>
+                  <select
+                    id="chat-soil"
+                    value={farmerContext.soilType ?? ''}
+                    onChange={(e) => updateFarmerContext({ soilType: e.target.value })}
+                    className="w-full px-3 py-2 text-sm bg-white border border-earth-300 rounded-lg focus:ring-2 focus:ring-forest-500 focus:border-forest-500"
+                  >
+                    <option value="">Any soil</option>
+                    {SOIL_TYPES.map((soil) => (
+                      <option key={soil} value={soil}>{soil}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="chat-season" className="block text-xs font-medium text-earth-700 mb-1">
+                    Season
+                  </label>
+                  <select
+                    id="chat-season"
+                    value={farmerContext.season ?? ''}
+                    onChange={(e) => updateFarmerContext({ season: e.target.value })}
+                    className="w-full px-3 py-2 text-sm bg-white border border-earth-300 rounded-lg focus:ring-2 focus:ring-forest-500 focus:border-forest-500"
+                  >
+                    <option value="">Any season</option>
+                    {SEASONS.map((season) => (
+                      <option key={season} value={season}>{season}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label htmlFor="chat-budget" className="block text-xs font-medium text-earth-700 mb-1">
+                    Budget (USD)
+                  </label>
+                  <input
+                    id="chat-budget"
+                    type="number"
+                    min="0"
+                    step="100"
+                    placeholder="e.g., 5000"
+                    value={farmerContext.budgetRange ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      updateFarmerContext({
+                        budgetRange: raw === '' ? undefined : Number(raw),
+                      });
+                    }}
+                    className="w-full px-3 py-2 text-sm bg-white border border-earth-300 rounded-lg focus:ring-2 focus:ring-forest-500 focus:border-forest-500"
+                  />
+                </div>
+
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label htmlFor="chat-current-crops" className="block text-xs font-medium text-earth-700 mb-1">
+                    Current or Planned Crops
+                  </label>
+                  <input
+                    id="chat-current-crops"
+                    type="text"
+                    placeholder="e.g., Rice, chickpeas, tomatoes"
+                    value={farmerContext.currentCrops ?? ''}
+                    onChange={(e) => updateFarmerContext({ currentCrops: e.target.value })}
+                    className="w-full px-3 py-2 text-sm bg-white border border-earth-300 rounded-lg focus:ring-2 focus:ring-forest-500 focus:border-forest-500"
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Messages */}
@@ -223,8 +510,8 @@ const Chat: React.FC = () => {
               <div key={message.id} className={`flex ${message.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
                 <div className={`flex items-start space-x-3 max-w-xs lg:max-w-md ${message.sender === 'user' ? 'flex-row-reverse space-x-reverse' : ''}`}>
                   <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${
-                    message.sender === 'user' 
-                      ? 'bg-gradient-to-br from-forest-500 to-forest-600 text-white' 
+                    message.sender === 'user'
+                      ? 'bg-gradient-to-br from-forest-500 to-forest-600 text-white'
                       : 'bg-gradient-to-br from-sky-500 to-sky-600 text-white'
                   }`}>
                     {message.sender === 'user' ? (
@@ -234,9 +521,11 @@ const Chat: React.FC = () => {
                     )}
                   </div>
                   <div className={`px-4 py-3 rounded-2xl max-w-sm ${
-                    message.sender === 'user' 
-                      ? 'bg-gradient-to-r from-forest-500 to-forest-600 text-white' 
-                      : 'bg-white border border-earth-200 text-earth-900 shadow-sm'
+                    message.sender === 'user'
+                      ? 'bg-gradient-to-r from-forest-500 to-forest-600 text-white'
+                      : message.isError
+                        ? 'bg-red-50 border border-red-200 text-red-900 shadow-sm'
+                        : 'bg-white border border-earth-200 text-earth-900 shadow-sm'
                   }`}>
                     <p className="text-sm leading-relaxed whitespace-pre-wrap">{message.content}</p>
                     <p className={`text-xs mt-2 ${
@@ -248,7 +537,7 @@ const Chat: React.FC = () => {
                 </div>
               </div>
             ))}
-            
+
             {isLoading && (
               <div className="flex justify-start">
                 <div className="flex items-center space-x-3">
@@ -258,8 +547,8 @@ const Chat: React.FC = () => {
                   <div className="bg-white border border-earth-200 px-4 py-3 rounded-2xl shadow-sm">
                     <div className="flex space-x-1">
                       <div className="w-2 h-2 bg-earth-400 rounded-full animate-bounce"></div>
-                      <div className="w-2 h-2 bg-earth-400 rounded-full animate-bounce" style={{animationDelay: '0.1s'}}></div>
-                      <div className="w-2 h-2 bg-earth-400 rounded-full animate-bounce" style={{animationDelay: '0.2s'}}></div>
+                      <div className="w-2 h-2 bg-earth-400 rounded-full animate-bounce" style={{ animationDelay: '0.1s' }}></div>
+                      <div className="w-2 h-2 bg-earth-400 rounded-full animate-bounce" style={{ animationDelay: '0.2s' }}></div>
                     </div>
                   </div>
                 </div>
@@ -272,9 +561,10 @@ const Chat: React.FC = () => {
           <div className="border-t bg-earth-50 p-4">
             <p className="text-sm font-medium text-earth-700 mb-3">Try asking about:</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {sampleQuestions.slice(0, 4).map((question, index) => (
+              {sampleQuestions.map((question) => (
                 <button
-                  key={index}
+                  key={question}
+                  type="button"
                   onClick={() => handleQuickQuestion(question)}
                   className="text-xs bg-white border border-earth-200 rounded-xl px-3 py-2 hover:bg-forest-50 hover:border-forest-300 transition-colors text-left"
                 >
@@ -294,11 +584,12 @@ const Chat: React.FC = () => {
                 onChange={(e) => setInputMessage(e.target.value)}
                 placeholder="Ask me anything about farming..."
                 className="flex-1 px-4 py-3 border border-earth-300 rounded-xl focus:ring-2 focus:ring-forest-500 focus:border-forest-500 transition-colors"
-                disabled={isLoading || !APIKeyManager.hasValidAPIKey()}
+                disabled={isLoading || !hasSavedKey}
               />
               <button
                 type="submit"
-                disabled={isLoading || !inputMessage.trim() || !APIKeyManager.hasValidAPIKey()}
+                aria-label="Send message"
+                disabled={isLoading || !inputMessage.trim() || !hasSavedKey}
                 className="bg-gradient-to-r from-forest-600 to-forest-700 text-white px-6 py-3 rounded-xl hover:from-forest-700 hover:to-forest-800 disabled:opacity-50 disabled:cursor-not-allowed transition-all duration-200 font-semibold"
               >
                 <Send className="h-5 w-5" />

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { AlertTriangle, DollarSign, Droplets, TrendingUp } from 'lucide-react';
+import { AlertTriangle, DollarSign, Droplets, MessageCircle, TrendingUp } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import {
   CLIMATE_ZONES,
   SEASONS,
@@ -7,6 +8,7 @@ import {
   evaluateCropRecommendations,
   type CropRecommendationResult,
 } from '../utils/cropRecommendations';
+import { FarmerContextManager } from '../utils/farmerContext';
 import type { Farmer } from '../types';
 
 interface FormState {
@@ -21,13 +23,16 @@ interface FormState {
 const MAX_SLIDER_BUDGET = 50000;
 
 const CropRecommendations: React.FC = () => {
-  const [formData, setFormData] = useState<FormState>({
-    landSize: 5,
-    landUnit: 'hectares',
-    climateZone: '',
-    soilType: '',
-    budget: 5000,
-    season: '',
+  const [formData, setFormData] = useState<FormState>(() => {
+    const saved = FarmerContextManager.load();
+    return {
+      landSize: saved?.landSize ?? 5,
+      landUnit: saved?.landUnit ?? 'hectares',
+      climateZone: saved?.climateZone ?? '',
+      soilType: saved?.soilType ?? '',
+      budget: saved?.budgetRange ?? 5000,
+      season: saved?.season ?? '',
+    };
   });
 
   const [evaluation, setEvaluation] = useState<CropRecommendationResult | null>(null);
@@ -42,6 +47,15 @@ const CropRecommendations: React.FC = () => {
 
     setFormError('');
     setSubmittedCriteria({ ...criteria });
+    FarmerContextManager.save({
+      ...(FarmerContextManager.load() ?? {}),
+      landSize: criteria.landSize,
+      landUnit: criteria.landUnit,
+      climateZone: criteria.climateZone,
+      soilType: criteria.soilType,
+      budgetRange: criteria.budget,
+      season: criteria.season,
+    });
     setEvaluation(
       evaluateCropRecommendations(
         criteria.landSize,
@@ -328,6 +342,24 @@ const CropRecommendations: React.FC = () => {
                 <div className="w-32 h-32 bg-green-100 rounded-full flex items-center justify-center mx-auto">
                   <TrendingUp className="h-16 w-16 text-green-600" />
                 </div>
+              </div>
+            )}
+
+            {evaluation && submittedCriteria && (
+              <div className="bg-white rounded-xl shadow-md border border-green-200 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <div>
+                  <p className="font-medium text-gray-900">Want tailored follow-up advice?</p>
+                  <p className="text-sm text-gray-600">
+                    Your current farm conditions are saved for this browser session.
+                  </p>
+                </div>
+                <Link
+                  to="/chat"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-green-50 text-green-800 border border-green-200 font-semibold text-sm hover:bg-green-100 transition-colors"
+                >
+                  <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                  Discuss in AI Helper
+                </Link>
               </div>
             )}
           </div>
