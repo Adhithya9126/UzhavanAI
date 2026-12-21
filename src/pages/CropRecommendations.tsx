@@ -1,59 +1,76 @@
 import React, { useState } from 'react';
-import { generateCropRecommendations } from '../utils/cropRecommendations';
-import { CropRecommendation } from '../types';
-import { TrendingUp, Droplets, DollarSign, AlertTriangle } from 'lucide-react';
+import { AlertTriangle, DollarSign, Droplets, TrendingUp } from 'lucide-react';
+import {
+  CLIMATE_ZONES,
+  SEASONS,
+  SOIL_TYPES,
+  evaluateCropRecommendations,
+  type CropRecommendationResult,
+} from '../utils/cropRecommendations';
+import type { Farmer } from '../types';
+
+interface FormState {
+  landSize: number;
+  landUnit: Farmer['landUnit'];
+  climateZone: string;
+  soilType: string;
+  budget: number;
+  season: string;
+}
+
+const MAX_SLIDER_BUDGET = 50000;
 
 const CropRecommendations: React.FC = () => {
-  const [formData, setFormData] = useState({
+  const [formData, setFormData] = useState<FormState>({
     landSize: 5,
-    landUnit: 'hectares' as 'hectares' | 'acres',
+    landUnit: 'hectares',
     climateZone: '',
     soilType: '',
     budget: 5000,
-    season: ''
+    season: '',
   });
 
-  const [recommendations, setRecommendations] = useState<CropRecommendation[]>([]);
-  const [showResults, setShowResults] = useState(false);
+  const [evaluation, setEvaluation] = useState<CropRecommendationResult | null>(null);
+  const [submittedCriteria, setSubmittedCriteria] = useState<FormState | null>(null);
+  const [formError, setFormError] = useState('');
 
-  const climateZones = [
-    'Tropical',
-    'Subtropical',
-    'Temperate',
-    'Continental',
-    'Arid',
-    'Semi-arid',
-    'Mediterranean'
-  ];
+  const runEvaluation = (criteria: FormState) => {
+    if (!Number.isFinite(criteria.landSize) || criteria.landSize <= 0) {
+      setFormError('Enter a land size greater than 0.');
+      return;
+    }
 
-  const soilTypes = [
-    'Clay',
-    'Sandy',
-    'Loamy',
-    'Silty',
-    'Peaty',
-    'Chalky'
-  ];
-
-  const seasons = [
-    'Spring (Mar-May)',
-    'Summer (Jun-Aug)',
-    'Autumn (Sep-Nov)',
-    'Winter (Dec-Feb)'
-  ];
+    setFormError('');
+    setSubmittedCriteria({ ...criteria });
+    setEvaluation(
+      evaluateCropRecommendations(
+        criteria.landSize,
+        criteria.landUnit,
+        criteria.climateZone,
+        criteria.soilType,
+        criteria.budget,
+        criteria.season,
+      ),
+    );
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const results = generateCropRecommendations(
-      formData.landSize,
-      formData.landUnit,
-      formData.climateZone,
-      formData.soilType,
-      formData.budget,
-      formData.season
+    runEvaluation(formData);
+  };
+
+  const handleApplyMinimumBudget = () => {
+    if (!submittedCriteria || evaluation?.minimumRequiredBudget === null || evaluation?.minimumRequiredBudget === undefined) {
+      return;
+    }
+
+    const alignedBudget = Math.min(
+      MAX_SLIDER_BUDGET,
+      Math.max(500, Math.ceil(evaluation.minimumRequiredBudget / 500) * 500),
     );
-    setRecommendations(results);
-    setShowResults(true);
+    const updated = { ...submittedCriteria, budget: alignedBudget };
+    setFormData(updated);
+    runEvaluation(updated);
   };
 
   const getRiskColor = (risk: string) => {
@@ -101,23 +118,27 @@ const CropRecommendations: React.FC = () => {
                   <input
                     type="number"
                     id="land-size"
-                    value={formData.landSize}
-                    onChange={(e) => setFormData({...formData, landSize: Number(e.target.value)})}
+                    value={formData.landSize || ''}
+                    onChange={(e) => setFormData({ ...formData, landSize: Number(e.target.value) })}
                     className="flex-1 px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
                     min="0.1"
                     step="0.1"
+                    required
                   />
                   <select
                     id="land-unit"
                     aria-label="Land unit"
                     value={formData.landUnit}
-                    onChange={(e) => setFormData({...formData, landUnit: e.target.value as 'hectares' | 'acres'})}
+                    onChange={(e) => setFormData({ ...formData, landUnit: e.target.value as Farmer['landUnit'] })}
                     className="px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
                   >
                     <option value="hectares">Hectares</option>
                     <option value="acres">Acres</option>
                   </select>
                 </div>
+                {formError && (
+                  <p role="alert" className="mt-2 text-sm text-red-600">{formError}</p>
+                )}
               </div>
 
               <div>
@@ -127,12 +148,12 @@ const CropRecommendations: React.FC = () => {
                 <select
                   id="climate-zone"
                   value={formData.climateZone}
-                  onChange={(e) => setFormData({...formData, climateZone: e.target.value})}
+                  onChange={(e) => setFormData({ ...formData, climateZone: e.target.value })}
                   className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
                   required
                 >
                   <option value="">Select climate zone</option>
-                  {climateZones.map(zone => (
+                  {CLIMATE_ZONES.map((zone) => (
                     <option key={zone} value={zone}>{zone}</option>
                   ))}
                 </select>
@@ -145,12 +166,12 @@ const CropRecommendations: React.FC = () => {
                 <select
                   id="soil-type"
                   value={formData.soilType}
-                  onChange={(e) => setFormData({...formData, soilType: e.target.value})}
+                  onChange={(e) => setFormData({ ...formData, soilType: e.target.value })}
                   className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
                   required
                 >
                   <option value="">Select soil type</option>
-                  {soilTypes.map(type => (
+                  {SOIL_TYPES.map((type) => (
                     <option key={type} value={type}>{type}</option>
                   ))}
                 </select>
@@ -164,15 +185,15 @@ const CropRecommendations: React.FC = () => {
                   id="budget"
                   type="range"
                   min="500"
-                  max="20000"
+                  max={MAX_SLIDER_BUDGET}
                   step="500"
                   value={formData.budget}
-                  onChange={(e) => setFormData({...formData, budget: Number(e.target.value)})}
+                  onChange={(e) => setFormData({ ...formData, budget: Number(e.target.value) })}
                   className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer slider"
                 />
                 <div className="flex justify-between text-sm text-gray-500 mt-1">
                   <span>$500</span>
-                  <span>$20,000</span>
+                  <span>${MAX_SLIDER_BUDGET.toLocaleString()}</span>
                 </div>
               </div>
 
@@ -183,12 +204,12 @@ const CropRecommendations: React.FC = () => {
                 <select
                   id="season"
                   value={formData.season}
-                  onChange={(e) => setFormData({...formData, season: e.target.value})}
+                  onChange={(e) => setFormData({ ...formData, season: e.target.value })}
                   className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-transparent"
                   required
                 >
                   <option value="">Select season</option>
-                  {seasons.map(season => (
+                  {SEASONS.map((season) => (
                     <option key={season} value={season}>{season}</option>
                   ))}
                 </select>
@@ -205,10 +226,18 @@ const CropRecommendations: React.FC = () => {
 
           {/* Results Section */}
           <div className="space-y-6">
-            {showResults && recommendations.length > 0 ? (
+            {evaluation && evaluation.recommendations.length > 0 && submittedCriteria ? (
               <>
-                <h2 className="text-2xl font-semibold text-gray-900">Recommended Crops</h2>
-                {recommendations.map((crop) => (
+                <div>
+                  <h2 className="text-2xl font-semibold text-gray-900">Recommended Crops</h2>
+                  <p className="mt-1 text-sm text-gray-600">
+                    Top {evaluation.recommendations.length} of {evaluation.conditionMatchCount} condition{' '}
+                    {evaluation.conditionMatchCount === 1 ? 'match' : 'matches'} for{' '}
+                    {submittedCriteria.landSize} {submittedCriteria.landUnit} · {submittedCriteria.climateZone} ·{' '}
+                    {submittedCriteria.soilType} soil · {submittedCriteria.season}
+                  </p>
+                </div>
+                {evaluation.recommendations.map((crop) => (
                   <div key={crop.id} className="bg-white rounded-xl shadow-lg p-6 hover:shadow-xl transition-shadow">
                     <div className="flex justify-between items-start mb-4">
                       <div>
@@ -261,11 +290,35 @@ const CropRecommendations: React.FC = () => {
                   </div>
                 ))}
               </>
-            ) : showResults && recommendations.length === 0 ? (
-              <div className="bg-white rounded-xl shadow-lg p-8 text-center">
-                <p className="text-gray-600">
-                  No suitable crops matched these example rules. Try another climate, soil, season, or budget.
-                </p>
+            ) : evaluation && evaluation.recommendations.length === 0 && submittedCriteria ? (
+              <div className="bg-white rounded-xl shadow-lg p-8 text-center space-y-4">
+                {evaluation.conditionMatchCount > 0 && evaluation.minimumRequiredBudget !== null ? (
+                  <>
+                    <p className="text-gray-700 font-medium">
+                      {evaluation.conditionMatchCount} example{' '}
+                      {evaluation.conditionMatchCount === 1 ? 'crop matches' : 'crops match'} your climate,
+                      soil, and season, starting at ${evaluation.minimumRequiredBudget.toLocaleString()} for{' '}
+                      {submittedCriteria.landSize} {submittedCriteria.landUnit}.
+                    </p>
+                    <p className="text-sm text-gray-600">
+                      Increase your budget or reduce the planted area to see the matching options.
+                    </p>
+                    {evaluation.minimumRequiredBudget <= MAX_SLIDER_BUDGET && (
+                      <button
+                        type="button"
+                        onClick={handleApplyMinimumBudget}
+                        className="inline-flex items-center px-4 py-2 bg-green-600 text-white text-sm font-semibold rounded-lg hover:bg-green-700 transition-colors"
+                      >
+                        Set budget to $
+                        {Math.max(500, Math.ceil(evaluation.minimumRequiredBudget / 500) * 500).toLocaleString()}
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-gray-600">
+                    No suitable crops matched these example rules. Try another climate, soil, or season.
+                  </p>
+                )}
               </div>
             ) : (
               <div className="bg-white rounded-xl shadow-lg p-8 text-center">
